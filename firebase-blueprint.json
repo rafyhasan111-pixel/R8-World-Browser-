@@ -1,0 +1,118 @@
+{
+  "entities": {
+    "UserSyncSettings": {
+      "title": "UserSyncSettings",
+      "description": "User-owned browser preferences synced across devices when signed in with Google.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "searchEngineId": { "type": "string", "description": "Selected default search engine identifier." },
+        "homepageShowClock": { "type": "boolean", "description": "Whether the homepage displays clock and date." },
+        "homepageShowShortcuts": { "type": "boolean", "description": "Whether the homepage displays website shortcuts." },
+        "homepageWallpaperId": { "type": "string", "description": "Selected customizable homepage wallpaper ID." },
+        "defaultDesktopMode": { "type": "boolean", "description": "Default desktop user-agent preference." },
+        "adBlockEnabled": { "type": "boolean", "description": "Global ad and tracker blocker toggle." },
+        "httpsOnlyEnabled": { "type": "boolean", "description": "HTTPS-only preference toggle." },
+        "historySyncConsent": { "type": "boolean", "description": "Explicit user consent for syncing browsing history." },
+        "telegramChannelUrl": { "type": "string", "description": "Optional Telegram channel URL configured by the user." },
+        "telegramChannelTitle": { "type": "string", "description": "Optional Telegram channel display title." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "searchEngineId",
+        "homepageShowClock",
+        "homepageShowShortcuts",
+        "homepageWallpaperId",
+        "defaultDesktopMode",
+        "adBlockEnabled",
+        "httpsOnlyEnabled",
+        "historySyncConsent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncedBookmark": {
+      "title": "SyncedBookmark",
+      "description": "Cloud-synced user bookmark.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "title": { "type": "string", "description": "Bookmark title." },
+        "url": { "type": "string", "description": "Bookmark URL." },
+        "folder": { "type": "string", "description": "Bookmark folder name." },
+        "favorite": { "type": "boolean", "description": "Whether bookmark is starred as favorite." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "url", "folder", "favorite", "createdAt", "updatedAt"]
+    },
+    "SyncedReadingItem": {
+      "title": "SyncedReadingItem",
+      "description": "Cloud-synced reading list item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "title": { "type": "string", "description": "Article title." },
+        "url": { "type": "string", "description": "Article URL." },
+        "excerpt": { "type": "string", "description": "Short article summary or excerpt." },
+        "readCompleted": { "type": "boolean", "description": "Whether the article has been read." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "url", "readCompleted", "createdAt", "updatedAt"]
+    },
+    "SyncedHistoryEntry": {
+      "title": "SyncedHistoryEntry",
+      "description": "Cloud-synced browsing history record, uploaded only with explicit user consent.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "title": { "type": "string", "description": "Page title." },
+        "url": { "type": "string", "description": "Visited URL." },
+        "visitedAtMs": { "type": "integer", "description": "Visit epoch time in milliseconds." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "title", "url", "visitedAtMs", "createdAt", "updatedAt"]
+    },
+    "CloudBackupRecord": {
+      "title": "CloudBackupRecord",
+      "description": "Metadata snapshot for user-initiated cloud backup.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "label": { "type": "string", "description": "Backup label." },
+        "bookmarkCount": { "type": "integer", "description": "Number of bookmarks in backup." },
+        "readingCount": { "type": "integer", "description": "Number of reading list items in backup." },
+        "historyCount": { "type": "integer", "description": "Number of synced history items in backup." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "label", "bookmarkCount", "readingCount", "historyCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/sync_profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserSyncSettings" },
+      "description": "Synced browser preferences for the authenticated user."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/SyncedBookmark" },
+      "description": "Synced bookmarks owned by the authenticated user."
+    },
+    "/users/{userId}/reading_list/{itemId}": {
+      "schema": { "$ref": "#/entities/SyncedReadingItem" },
+      "description": "Synced reading list items owned by the authenticated user."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/SyncedHistoryEntry" },
+      "description": "Synced browsing history owned by the authenticated user (opt-in only)."
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/CloudBackupRecord" },
+      "description": "Cloud backup checkpoints owned by the authenticated user."
+    }
+  }
+}

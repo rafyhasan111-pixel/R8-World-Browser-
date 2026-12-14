@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">R8 World</string>
+    <string name="brand_title">R8 WORLD</string>
+    <string name="brand_tagline">EXPLORE BEYOND LIMITS.</string>
+    <string name="brand_developer">Developed by RAFI HASAN</string>
+    <string name="brand_edition">ULTIMATE EDITION</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_bookmarks">Bookmarks</string>
+    <string name="nav_tabs">Tabs</string>
+    <string name="nav_downloads">Downloads</string>
+    <string name="nav_settings">Settings</string>
+    <string name="download_dest_private">Save in R8 World (Private)</string>
+    <string name="download_dest_public">Save to Phone Gallery / Public Storage</string>
+    <string name="telegram_channel_default_title">R8 World Official Channel</string>
+    <string name="telegram_channel_default_url">https://t.me/r8world</string>
+    <string name="adblock_limitation_note">WebView request interception blocks known third-party ad and tracker requests, but cannot block all YouTube, streaming, first-party, or server-side stitched ads. HTTPS certificate validation is never modified.</string>
+</resources>

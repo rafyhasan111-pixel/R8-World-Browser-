@@ -1,0 +1,6 @@
+{
+  "name": "R8 World",
+  "description": "Native Android web browser with multi-tab management, ad and tracker blocking, dual-destination downloads, privacy center, developer tools, cloud sync, and R8 AI assistant. Developed by RAFI HASAN.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

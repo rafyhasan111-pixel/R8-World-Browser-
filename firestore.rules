@@ -1,0 +1,233 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidSyncSettings(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.searchEngineId is string && data.searchEngineId.size() >= 1 && data.searchEngineId.size() <= 64 &&
+             data.homepageShowClock is bool &&
+             data.homepageShowShortcuts is bool &&
+             data.homepageWallpaperId is string && data.homepageWallpaperId.size() >= 1 && data.homepageWallpaperId.size() <= 64 &&
+             data.defaultDesktopMode is bool &&
+             data.adBlockEnabled is bool &&
+             data.httpsOnlyEnabled is bool &&
+             data.historySyncConsent is bool &&
+             (!('telegramChannelUrl' in data) || (data.telegramChannelUrl is string && data.telegramChannelUrl.size() <= 512)) &&
+             (!('telegramChannelTitle' in data) || (data.telegramChannelTitle is string && data.telegramChannelTitle.size() <= 120));
+    }
+
+    function isValidSyncedBookmark(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 2048 &&
+             data.folder is string && data.folder.size() >= 1 && data.folder.size() <= 100 &&
+             data.favorite is bool;
+    }
+
+    function isValidSyncedReadingItem(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 2048 &&
+             (!('excerpt' in data) || (data.excerpt is string && data.excerpt.size() <= 1000)) &&
+             data.readCompleted is bool;
+    }
+
+    function isValidSyncedHistoryEntry(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 300 &&
+             data.url is string && data.url.size() >= 1 && data.url.size() <= 2048 &&
+             data.visitedAtMs is int && data.visitedAtMs >= 0;
+    }
+
+    function isValidBackupRecord(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+             data.bookmarkCount is int && data.bookmarkCount >= 0 &&
+             data.readingCount is int && data.readingCount >= 0 &&
+             data.historyCount is int && data.historyCount >= 0;
+    }
+
+    match /users/{userId} {
+      allow read, write: if false;
+
+      match /sync_profile/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(docId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'searchEngineId', 'homepageShowClock',
+                           'homepageShowShortcuts', 'homepageWallpaperId',
+                           'defaultDesktopMode', 'adBlockEnabled',
+                           'httpsOnlyEnabled', 'historySyncConsent',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'searchEngineId', 'homepageShowClock',
+                           'homepageShowShortcuts', 'homepageWallpaperId',
+                           'defaultDesktopMode', 'adBlockEnabled',
+                           'httpsOnlyEnabled', 'historySyncConsent',
+                           'telegramChannelUrl', 'telegramChannelTitle',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidSyncSettings(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(docId) &&
+                         isValidSyncSettings(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'searchEngineId', 'homepageShowClock',
+                           'homepageShowShortcuts', 'homepageWallpaperId',
+                           'defaultDesktopMode', 'adBlockEnabled',
+                           'httpsOnlyEnabled', 'historySyncConsent',
+                           'telegramChannelUrl', 'telegramChannelTitle',
+                           'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(docId);
+      }
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isOwner(userId) && isValidId(bookmarkId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(bookmarkId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'url', 'folder', 'favorite', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'url', 'folder', 'favorite', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidSyncedBookmark(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(bookmarkId) &&
+                         isValidSyncedBookmark(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'url', 'folder', 'favorite', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(bookmarkId);
+      }
+
+      match /reading_list/{itemId} {
+        allow get: if isOwner(userId) && isValidId(itemId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'url', 'readCompleted', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'url', 'excerpt', 'readCompleted', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidSyncedReadingItem(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(itemId) &&
+                         isValidSyncedReadingItem(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'url', 'excerpt', 'readCompleted', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(itemId);
+      }
+
+      match /history/{historyId} {
+        allow get: if isOwner(userId) && isValidId(historyId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(historyId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'url', 'visitedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'url', 'visitedAtMs', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidSyncedHistoryEntry(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(historyId) &&
+                         isValidSyncedHistoryEntry(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'url', 'visitedAtMs', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(historyId);
+      }
+
+      match /backups/{backupId} {
+        allow get: if isOwner(userId) && isValidId(backupId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(backupId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'label', 'bookmarkCount', 'readingCount', 'historyCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'label', 'bookmarkCount', 'readingCount', 'historyCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp &&
+                         incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         isValidBackupRecord(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(backupId);
+      }
+    }
+  }
+}
