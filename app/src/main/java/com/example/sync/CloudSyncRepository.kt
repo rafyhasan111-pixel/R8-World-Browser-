@@ -22,6 +22,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -63,8 +64,8 @@ fun handleFirestoreError(exception: Throwable, operationType: OperationType, pat
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
-    val auth = FirebaseAuth.getInstance()
-    val currentUser = auth.currentUser
+    val auth = runCatching { FirebaseAuth.getInstance() }.getOrNull()
+    val currentUser = auth?.currentUser
 
     val providerInfoList = currentUser?.providerData?.map { provider ->
         JSONObject().apply {
@@ -139,24 +140,39 @@ class CloudSyncRepository(
     private val historyDao: HistoryDao,
     private val preferencesRepo: BrowserPreferencesRepository
 ) {
-    private val db: FirebaseFirestore by lazy {
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+
+    private val db: FirebaseFirestore? by lazy {
+        if (!isFirebaseInitialized()) null
+        else runCatching {
+            FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+        }.getOrNull()
     }
 
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth? by lazy {
+        if (!isFirebaseInitialized()) null
+        else runCatching { Firebase.auth }.getOrNull()
+    }
 
     fun observeAuthUser(): Flow<FirebaseUser?> = callbackFlow {
-        val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            trySend(firebaseAuth.currentUser)
+        val firebaseAuth = auth
+        if (firebaseAuth == null) {
+            trySend(null)
+            awaitClose { }
+            return@callbackFlow
         }
-        auth.addAuthStateListener(listener)
-        awaitClose { auth.removeAuthStateListener(listener) }
+        val listener = FirebaseAuth.AuthStateListener { instance ->
+            trySend(instance.currentUser)
+        }
+        firebaseAuth.addAuthStateListener(listener)
+        awaitClose { firebaseAuth.removeAuthStateListener(listener) }
     }
 
     private fun requireUserId(): String =
-        auth.currentUser?.uid ?: throw IllegalStateException("Please sign in with Google to use Cloud Sync.")
+        auth?.currentUser?.uid ?: throw IllegalStateException("Please sign in with Google to use Cloud Sync.")
 
     private fun resolveDefaultWebClientId(context: Context): String? {
         val resId = context.resources.getIdentifier(
@@ -171,7 +187,8 @@ class CloudSyncRepository(
     }
 
     suspend fun attemptSilentSignIn(activityContext: Context): Result<FirebaseUser?> {
-        val existing = auth.currentUser
+        val firebaseAuth = auth ?: return Result.success(null)
+        val existing = firebaseAuth.currentUser
         if (existing != null) return Result.success(existing)
         val activity = activityContext.findActivity() ?: return Result.success(null)
         val clientId = resolveDefaultWebClientId(activityContext)
@@ -187,7 +204,7 @@ class CloudSyncRepository(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                val result = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val result = firebaseAuth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 Result.success(result.user)
             } else {
                 Result.success(null)
@@ -200,6 +217,10 @@ class CloudSyncRepository(
     }
 
     suspend fun signInWithGoogle(activityContext: Context): Result<FirebaseUser> {
+        val firebaseAuth = auth
+            ?: return Result.failure(
+                IllegalStateException("Google Sign-In requires Firebase configuration (google-services.json) in this build.")
+            )
         val activity = activityContext.findActivity()
             ?: return Result.failure(IllegalStateException("Activity context required for Google Sign-In"))
         val clientId = resolveDefaultWebClientId(activityContext)
@@ -212,7 +233,7 @@ class CloudSyncRepository(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                val authResult = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val authResult = firebaseAuth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 val user = authResult.user ?: throw IllegalStateException("Google Sign-In returned empty user")
                 Result.success(user)
             } else {
@@ -236,14 +257,15 @@ class CloudSyncRepository(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                auth.signOut()
+                auth?.signOut()
             }
         }
     }
 
     fun observeCloudBackups(userId: String): Flow<List<CloudBackupRecord>> {
+        val firestore = db ?: return kotlinx.coroutines.flow.flowOf(emptyList())
         val path = "users/$userId/backups"
-        return db.collection("users").document(userId).collection("backups")
+        return firestore.collection("users").document(userId).collection("backups")
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(
@@ -256,7 +278,7 @@ class CloudSyncRepository(
                     .filterIsInstance<FirebaseFirestoreException>()
                     .firstOrNull()
                 if (fsError == null && error is CancellationException) throw error
-                if (auth.currentUser?.uid == userId) {
+                if (auth?.currentUser?.uid == userId) {
                     handleFirestoreError(fsError ?: error, OperationType.LIST, path)
                 }
                 emit(emptyList())
@@ -264,10 +286,14 @@ class CloudSyncRepository(
     }
 
     suspend fun syncUpNow(settings: BrowserSettingsState): Result<String> {
+        val firestore = db
+            ?: return Result.failure(
+                IllegalStateException("Cloud Sync requires Firebase configuration (google-services.json). Use Local Backup Export/Import instead.")
+            )
         var currentPath = "users/unauthenticated"
         return try {
             val uid = requireUserId()
-            val userDoc = db.collection("users").document(uid)
+            val userDoc = firestore.collection("users").document(uid)
 
             // 1. Sync settings (excluding private downloads / PIN hashes / incognito state)
             val settingsRef = userDoc.collection("sync_profile").document("settings")
@@ -410,10 +436,14 @@ class CloudSyncRepository(
     }
 
     suspend fun restoreFromCloud(): Result<String> {
+        val firestore = db
+            ?: return Result.failure(
+                IllegalStateException("Cloud Sync requires Firebase configuration (google-services.json). Use Local Backup Export/Import instead.")
+            )
         var currentPath = "users/unauthenticated"
         return try {
             val uid = requireUserId()
-            val userDoc = db.collection("users").document(uid)
+            val userDoc = firestore.collection("users").document(uid)
 
             currentPath = "users/$uid/sync_profile/settings"
             val settingsSnap = userDoc.collection("sync_profile").document("settings").get().await()

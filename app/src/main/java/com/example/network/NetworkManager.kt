@@ -56,7 +56,9 @@ class NetworkManager(private val context: Context) {
 
     private val _status = MutableStateFlow(
         NetworkStatusState(
-            proxySupported = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+            proxySupported = runCatching {
+                WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+            }.getOrDefault(false)
         )
     )
     val status: StateFlow<NetworkStatusState> = _status.asStateFlow()

@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
@@ -123,6 +124,10 @@ class AiAssistantRepository {
         targetLanguage: String,
         chatHistory: List<AiChatMessage>
     ): Flow<String> = flow {
+        val firebaseAvailable = runCatching { FirebaseApp.getInstance() }.isSuccess
+        if (!firebaseAvailable) {
+            throw IllegalStateException("R8 AI requires Firebase configuration (google-services.json) in this build.")
+        }
         val clippedContext = pageText.take(12_000)
         val prompt = buildPrompt(action, pageTitle, pageUrl, clippedContext, customInput, targetLanguage)
 
