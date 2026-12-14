@@ -6,6 +6,11 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,8 +51,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
@@ -61,7 +69,9 @@ fun IntroVideoOverlay(
 ) {
     val context = LocalContext.current
     val currentOnFinished by rememberUpdatedState(onFinished)
+    val splashBgColor = colorResource(R.color.r8_splash_bg)
     var isMuted by remember { mutableStateOf(false) }
+    var firstFrameRendered by remember { mutableStateOf(false) }
     var playbackProgress by remember { mutableFloatStateOf(0f) }
     var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
 
@@ -98,7 +108,7 @@ fun IntroVideoOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF040914))
+            .background(splashBgColor)
     ) {
         AndroidView(
             factory = { ctx ->
@@ -185,81 +195,120 @@ fun IntroVideoOverlay(
                             return true
                         }
 
-                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                            if (!firstFrameRendered) {
+                                textureView.post { firstFrameRendered = true }
+                            }
+                        }
                     }
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // Top controls: Mute & Skip
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Seamless splash bridge: keep centered R8 emblem over #071426 until Frame 1 paints
+        AnimatedVisibility(
+            visible = !firstFrameRendered,
+            exit = fadeOut(animationSpec = tween(durationMillis = 160)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            IconButton(
-                onClick = { isMuted = !isMuted },
-                colors = IconButtonDefaults.iconButtonColors(
-                    containerColor = Color.Black.copy(alpha = 0.45f),
-                    contentColor = Color.White
-                ),
+            Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .testTag("intro_mute_button")
+                    .fillMaxSize()
+                    .background(splashBgColor),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = if (isMuted) "Unmute intro audio" else "Mute intro audio"
-                )
-            }
-
-            FilledTonalButton(
-                onClick = {
-                    runCatching { mediaPlayerRef?.stop() }
-                    currentOnFinished()
-                },
-                shape = RoundedCornerShape(50),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                modifier = Modifier.testTag("intro_skip_button")
-            ) {
-                Text("Skip", style = MaterialTheme.typography.labelLarge)
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.Default.SkipNext,
-                    contentDescription = "Skip intro video",
-                    modifier = Modifier.size(18.dp)
+                Image(
+                    painter = painterResource(R.drawable.img_r8_logo),
+                    contentDescription = "R8 World emblem",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.size(136.dp)
                 )
             }
         }
 
-        // Bottom subtle progress bar
-        Column(
+        // Top controls: Mute & Skip (fade in smoothly once video starts)
+        AnimatedVisibility(
+            visible = firstFrameRendered,
+            enter = fadeIn(animationSpec = tween(durationMillis = 320)),
             modifier = Modifier
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 24.dp, vertical = 20.dp)
-                .align(Alignment.BottomCenter),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .align(Alignment.TopCenter)
         ) {
-            LinearProgressIndicator(
-                progress = { playbackProgress },
-                color = R8Cyan,
-                trackColor = Color.White.copy(alpha = 0.2f),
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
-            )
-            Text(
-                text = "Starting R8 World Browser...",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.72f)
-            )
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { isMuted = !isMuted },
+                    colors = IconButtonDefaults.iconButtonColors(
+                        containerColor = Color.Black.copy(alpha = 0.45f),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("intro_mute_button")
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute intro audio" else "Mute intro audio"
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        runCatching { mediaPlayerRef?.stop() }
+                        currentOnFinished()
+                    },
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.testTag("intro_skip_button")
+                ) {
+                    Text("Skip", style = MaterialTheme.typography.labelLarge)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.SkipNext,
+                        contentDescription = "Skip intro video",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // Bottom subtle progress bar
+        AnimatedVisibility(
+            visible = firstFrameRendered,
+            enter = fadeIn(animationSpec = tween(durationMillis = 320)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = { playbackProgress },
+                    color = R8Cyan,
+                    trackColor = Color.White.copy(alpha = 0.2f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                )
+                Text(
+                    text = "Starting R8 World Browser...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+            }
         }
     }
 }
