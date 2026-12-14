@@ -67,6 +67,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -119,6 +121,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     var searchInput by remember { mutableStateOf("") }
+    val searchFocusRequester = remember { FocusRequester() }
     var showEngineMenu by remember { mutableStateOf(false) }
     var showAddShortcutDialog by remember { mutableStateOf(false) }
 
@@ -359,14 +362,19 @@ fun HomeScreen(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .focusRequester(searchFocusRequester)
                                     .testTag("home_search_input")
                             )
 
                             if (searchInput.isNotEmpty()) {
-                                IconButton(onClick = {
-                                    searchInput = ""
-                                    onSearchQueryChanged("")
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        searchInput = ""
+                                        onSearchQueryChanged("")
+                                        runCatching { searchFocusRequester.requestFocus() }
+                                    },
+                                    modifier = Modifier.testTag("home_search_clear_button")
+                                ) {
                                     Icon(Icons.Default.Close, contentDescription = "Clear search")
                                 }
                             } else {

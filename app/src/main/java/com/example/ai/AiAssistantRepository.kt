@@ -126,7 +126,9 @@ class AiAssistantRepository {
     ): Flow<String> = flow {
         val firebaseAvailable = runCatching { FirebaseApp.getInstance() }.isSuccess
         if (!firebaseAvailable) {
-            throw IllegalStateException("R8 AI requires Firebase configuration (google-services.json) in this build.")
+            throw IllegalStateException(
+                "R8 AI requires Firebase configuration (google-services.json), which is excluded when exporting to GitHub. Generate the APK from AI Studio's menu (or add google-services.json) to enable R8 AI."
+            )
         }
         val clippedContext = pageText.take(12_000)
         val prompt = buildPrompt(action, pageTitle, pageUrl, clippedContext, customInput, targetLanguage)

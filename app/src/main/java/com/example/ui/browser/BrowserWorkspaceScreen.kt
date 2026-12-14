@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -93,6 +94,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -162,8 +165,14 @@ fun BrowserWorkspaceScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var omnibarText by remember(tab.id, tab.url) { mutableStateOf(tab.url) }
-    var isEditingUrl by remember { mutableStateOf(false) }
+    var omnibarText by remember(tab.id) { mutableStateOf(tab.url) }
+    var isEditingUrl by remember(tab.id) { mutableStateOf(false) }
+    val omnibarFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(tab.url) {
+        if (!isEditingUrl) {
+            omnibarText = tab.url
+        }
+    }
     var showToolsSheet by remember { mutableStateOf(false) }
     var customFullscreenView by remember { mutableStateOf<Pair<View, WebChromeClient.CustomViewCallback>?>(null) }
     var isFullscreenLayout by remember { mutableStateOf(false) }
@@ -263,7 +272,27 @@ fun BrowserWorkspaceScreen(
                                 onOmnibarChanged(it)
                             },
                             singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium,
                             placeholder = { Text("Search or enter URL") },
+                            trailingIcon = if (omnibarText.isNotEmpty()) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            omnibarText = ""
+                                            isEditingUrl = true
+                                            onOmnibarChanged("")
+                                            runCatching { omnibarFocusRequester.requestFocus() }
+                                        },
+                                        modifier = Modifier.testTag("browser_omnibar_clear_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Clear link from search bar",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            } else null,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
                                 unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
@@ -278,7 +307,8 @@ fun BrowserWorkspaceScreen(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(50.dp)
+                                .heightIn(min = 50.dp)
+                                .focusRequester(omnibarFocusRequester)
                                 .testTag("browser_omnibar_input")
                         )
 

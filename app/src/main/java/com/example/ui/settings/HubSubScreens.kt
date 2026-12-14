@@ -1033,7 +1033,9 @@ fun CloudSyncSubScreen(
 }
 
 @Composable
-fun AboutR8WorldSubScreen() {
+fun AboutR8WorldSubScreen(
+    onReplayIntro: () -> Unit = {}
+) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Card(
             shape = RoundedCornerShape(20.dp),
@@ -1054,6 +1056,13 @@ fun AboutR8WorldSubScreen() {
                 Text("EXPLORE BEYOND LIMITS.", style = MaterialTheme.typography.labelLarge, color = R8Cyan)
                 Text("ULTIMATE EDITION", style = MaterialTheme.typography.labelMedium)
                 Text("Developed by RAFI HASAN", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onReplayIntro,
+                    modifier = Modifier.testTag("about_replay_intro_button")
+                ) {
+                    Text("Watch R8 World Intro Video")
+                }
             }
         }
 

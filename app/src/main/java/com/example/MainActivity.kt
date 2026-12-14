@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -76,6 +77,7 @@ import com.example.ui.browser.BrowserWorkspaceScreen
 import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.DownloadDestinationDialog
 import com.example.ui.components.ExternalLinkConfirmDialog
+import com.example.ui.components.IntroVideoOverlay
 import com.example.ui.components.QrGeneratorDialog
 import com.example.ui.components.QrScannerDialog
 import com.example.ui.components.TelegramChannelConfigDialog
@@ -197,6 +199,7 @@ private fun R8WorldAppRoot(
     val cloudBackups by viewModel.cloudBackups.collectAsStateWithLifecycle()
     val isSyncBusy by viewModel.isSyncBusy.collectAsStateWithLifecycle()
 
+    var showIntroVideo by rememberSaveable { mutableStateOf(externalUrlSignal == null) }
     var currentNav by remember { mutableStateOf(MainDestination.HOME) }
     var settingsSection by remember { mutableStateOf(SettingsSection.MAIN) }
     var isBrowserWorkspaceOpen by remember { mutableStateOf(false) }
@@ -365,6 +368,11 @@ private fun R8WorldAppRoot(
         runCatching {
             context.startActivity(Intent.createChooser(intent, "Share link from R8 World"))
         }
+    }
+
+    if (showIntroVideo) {
+        IntroVideoOverlay(onFinished = { showIntroVideo = false })
+        return
     }
 
     if (isAppLocked) {
@@ -710,7 +718,8 @@ private fun R8WorldAppRoot(
                                 },
                                 onImportLocalBackup = {
                                     importBackupLauncher.launch(arrayOf("application/json", "*/*"))
-                                }
+                                },
+                                onReplayIntro = { showIntroVideo = true }
                             )
                         }
                     }

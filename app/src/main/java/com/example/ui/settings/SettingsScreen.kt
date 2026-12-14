@@ -127,6 +127,7 @@ fun SettingsScreen(
     onSetHistorySyncConsent: (Boolean) -> Unit,
     onExportLocalBackup: () -> Unit,
     onImportLocalBackup: () -> Unit,
+    onReplayIntro: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (section != SettingsSection.MAIN) {
@@ -342,7 +343,7 @@ fun SettingsScreen(
                             onExportLocalBackup = onExportLocalBackup,
                             onImportLocalBackup = onImportLocalBackup
                         )
-                        SettingsSection.ABOUT -> AboutR8WorldSubScreen()
+                        SettingsSection.ABOUT -> AboutR8WorldSubScreen(onReplayIntro = onReplayIntro)
                         SettingsSection.MAIN -> Unit
                     }
                 }
