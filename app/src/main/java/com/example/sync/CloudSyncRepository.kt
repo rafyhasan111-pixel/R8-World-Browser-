@@ -158,11 +158,23 @@ class CloudSyncRepository(
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("Please sign in with Google to use Cloud Sync.")
 
+    private fun resolveDefaultWebClientId(context: Context): String? {
+        val resId = context.resources.getIdentifier(
+            "default_web_client_id",
+            "string",
+            context.packageName
+        )
+        if (resId == 0) return null
+        return runCatching { context.getString(resId) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+    }
+
     suspend fun attemptSilentSignIn(activityContext: Context): Result<FirebaseUser?> {
         val existing = auth.currentUser
         if (existing != null) return Result.success(existing)
         val activity = activityContext.findActivity() ?: return Result.success(null)
-        val clientId = runCatching { activityContext.getString(R.string.default_web_client_id) }.getOrNull()
+        val clientId = resolveDefaultWebClientId(activityContext)
             ?: return Result.success(null)
         return try {
             val credentialManager = CredentialManager.create(activityContext)
@@ -190,11 +202,8 @@ class CloudSyncRepository(
     suspend fun signInWithGoogle(activityContext: Context): Result<FirebaseUser> {
         val activity = activityContext.findActivity()
             ?: return Result.failure(IllegalStateException("Activity context required for Google Sign-In"))
-        val clientId = try {
-            activityContext.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
-            return Result.failure(IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found"))
-        }
+        val clientId = resolveDefaultWebClientId(activityContext)
+            ?: return Result.failure(IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found"))
 
         return try {
             val credentialManager = CredentialManager.create(activityContext)
