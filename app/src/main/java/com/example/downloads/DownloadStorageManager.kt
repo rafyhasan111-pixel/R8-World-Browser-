@@ -33,13 +33,53 @@ class DownloadStorageManager(private val context: Context) {
         return dir
     }
 
+    fun normalizeMimeType(mimeType: String?): String {
+        return mimeType
+            ?.substringBefore(";")
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { it.isNotBlank() }
+            ?: "application/octet-stream"
+    }
+
+    fun extensionForMimeType(mimeType: String): String? {
+        val clean = normalizeMimeType(mimeType)
+        return when (clean) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            "image/bmp" -> "bmp"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "video/3gpp" -> "3gp"
+            "video/quicktime" -> "mov"
+            "video/x-matroska" -> "mkv"
+            "audio/mpeg" -> "mp3"
+            "text/html" -> "html"
+            "application/pdf" -> "pdf"
+            else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(clean)
+        }
+    }
+
     fun sanitizeFileName(rawName: String, mimeType: String): String {
         val cleaned = rawName.trim()
             .replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+            .trimStart('.')
             .ifBlank { "download_${System.currentTimeMillis()}" }
-        if (cleaned.contains(".")) return cleaned
-        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
-        return if (!ext.isNullOrBlank()) "$cleaned.$ext" else cleaned
+        val extPart = cleaned.substringAfterLast(".", "")
+        val placeholderExts = setOf("bin", "tmp", "download", "php", "aspx", "jsp")
+        val hasValidExt = cleaned.contains(".") && extPart.length in 1..6 && !extPart.contains(" ")
+        if (hasValidExt && extPart.lowercase() !in placeholderExts) return cleaned
+        val ext = extensionForMimeType(mimeType)
+        val baseName = if (extPart.lowercase() in placeholderExts && cleaned.contains(".")) {
+            cleaned.substringBeforeLast(".")
+        } else {
+            cleaned
+        }
+        return if (!ext.isNullOrBlank()) "$baseName.$ext" else cleaned
     }
 
     fun createUniquePrivateFile(fileName: String): File {
@@ -124,42 +164,63 @@ class DownloadStorageManager(private val context: Context) {
 
     fun createPublicMediaStoreUri(fileName: String, mimeType: String): Uri? {
         val resolver = context.contentResolver
-        val isImage = mimeType.startsWith("image/", ignoreCase = true)
-        val isVideo = mimeType.startsWith("video/", ignoreCase = true)
+        val cleanMime = normalizeMimeType(mimeType)
+        val safeName = sanitizeFileName(fileName, cleanMime)
+        val standardImageMimes = setOf(
+            "image/jpeg", "image/jpg", "image/png", "image/webp",
+            "image/gif", "image/heic", "image/heif", "image/bmp", "image/x-ms-bmp"
+        )
+        val standardVideoMimes = setOf(
+            "video/mp4", "video/webm", "video/3gpp", "video/quicktime",
+            "video/x-matroska", "video/mpeg", "video/avi", "video/x-msvideo"
+        )
+        val isGalleryImage = cleanMime in standardImageMimes
+        val isGalleryVideo = cleanMime in standardVideoMimes
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val relativePath = when {
-                isImage -> "${Environment.DIRECTORY_PICTURES}/R8 World"
-                isVideo -> "${Environment.DIRECTORY_MOVIES}/R8 World"
+            val primaryRelativePath = when {
+                isGalleryImage -> "${Environment.DIRECTORY_PICTURES}/R8 World"
+                isGalleryVideo -> "${Environment.DIRECTORY_MOVIES}/R8 World"
                 else -> "${Environment.DIRECTORY_DOWNLOADS}/R8 World"
             }
-            val collection = when {
-                isImage -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                isVideo -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val primaryCollection = when {
+                isGalleryImage -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                isGalleryVideo -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                 else -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             }
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            val primaryValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, cleanMime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, primaryRelativePath)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            resolver.insert(collection, values)
+            val insertedPrimary = runCatching { resolver.insert(primaryCollection, primaryValues) }.getOrNull()
+            if (insertedPrimary != null) return insertedPrimary
+
+            // Fallback to MediaStore.Downloads if OEM MediaStore rejects specific image/video format
+            val downloadsCollection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val fallbackValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, cleanMime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/R8 World")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            runCatching { resolver.insert(downloadsCollection, fallbackValues) }.getOrNull()
         } else {
             val subDir = when {
-                isImage -> Environment.DIRECTORY_PICTURES
-                isVideo -> Environment.DIRECTORY_MOVIES
+                isGalleryImage -> Environment.DIRECTORY_PICTURES
+                isGalleryVideo -> Environment.DIRECTORY_MOVIES
                 else -> Environment.DIRECTORY_DOWNLOADS
             }
             @Suppress("DEPRECATION")
             val publicRoot = Environment.getExternalStoragePublicDirectory(subDir)
             val targetDir = File(publicRoot, "R8 World").apply { if (!exists()) mkdirs() }
-            var candidate = File(targetDir, fileName)
+            var candidate = File(targetDir, safeName)
             var counter = 1
-            val base = fileName.substringBeforeLast(".")
-            val ext = fileName.substringAfterLast(".", "")
+            val base = safeName.substringBeforeLast(".")
+            val ext = safeName.substringAfterLast(".", "")
             while (candidate.exists()) {
-                val nextName = if (ext.isNotEmpty() && base != fileName) "$base ($counter).$ext" else "$fileName ($counter)"
+                val nextName = if (ext.isNotEmpty() && base != safeName) "$base ($counter).$ext" else "$safeName ($counter)"
                 candidate = File(targetDir, nextName)
                 counter++
             }

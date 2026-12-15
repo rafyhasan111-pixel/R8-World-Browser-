@@ -332,10 +332,27 @@ class BrowserViewModel(
         }
         suggestionJob = viewModelScope.launch {
             delay(180L)
-            val localMatches = (bookmarks.value.map { it.url } + history.value.map { it.url })
-                .distinct()
-                .filter { it.contains(query, ignoreCase = true) }
-                .take(3)
+            val snapshotBookmarks = bookmarks.value
+            val snapshotHistory = history.value
+            val localMatches = withContext(Dispatchers.Default) {
+                buildList {
+                    val seen = HashSet<String>()
+                    for (bm in snapshotBookmarks) {
+                        if (bm.url.contains(query, ignoreCase = true) && seen.add(bm.url)) {
+                            add(bm.url)
+                            if (size >= 3) break
+                        }
+                    }
+                    if (size < 3) {
+                        for (entry in snapshotHistory) {
+                            if (entry.url.contains(query, ignoreCase = true) && seen.add(entry.url)) {
+                                add(entry.url)
+                                if (size >= 3) break
+                            }
+                        }
+                    }
+                }
+            }
             val remote = container.searchSuggestionService.fetchSuggestions(
                 query = query,
                 dataSaver = settings.value.dataSaverEnabled
@@ -531,7 +548,9 @@ class BrowserViewModel(
         url: String,
         contentDisposition: String?,
         mimeType: String?,
-        contentLength: Long
+        contentLength: Long,
+        userAgent: String = "",
+        refererUrl: String = ""
     ) {
         val (name, resolvedMime) = downloadManager.guessFileNameAndMime(url, contentDisposition, mimeType)
         val isMedia = resolvedMime.startsWith("image/") || resolvedMime.startsWith("video/")
@@ -540,7 +559,9 @@ class BrowserViewModel(
             suggestedFileName = name,
             mimeType = resolvedMime,
             contentLength = contentLength,
-            isMediaPreviewAvailable = isMedia
+            isMediaPreviewAvailable = isMedia,
+            userAgent = userAgent,
+            refererUrl = refererUrl
         )
     }
 
@@ -552,7 +573,9 @@ class BrowserViewModel(
             fileName = customFileName?.ifBlank { prompt.suggestedFileName } ?: prompt.suggestedFileName,
             mimeType = prompt.mimeType,
             destination = destination,
-            notificationsEnabled = settings.value.notificationsEnabled
+            notificationsEnabled = settings.value.notificationsEnabled,
+            userAgent = prompt.userAgent,
+            refererUrl = prompt.refererUrl
         )
         val label = if (destination == DownloadDestination.PRIVATE_R8) "R8 World Private" else "Phone Gallery / Public"
         showStatus("Downloading to $label")

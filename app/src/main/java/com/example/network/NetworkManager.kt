@@ -29,7 +29,7 @@ data class NetworkStatusState(
     val isMetered: Boolean = false,
     val sessionRxBytes: Long = 0L,
     val sessionTxBytes: Long = 0L,
-    val proxySupported: Boolean = false,
+    val proxySupported: Boolean = true,
     val activeProxy: String = ""
 )
 
@@ -54,13 +54,7 @@ class NetworkManager(private val context: Context) {
         .readTimeout(8, TimeUnit.SECONDS)
         .build()
 
-    private val _status = MutableStateFlow(
-        NetworkStatusState(
-            proxySupported = runCatching {
-                WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
-            }.getOrDefault(false)
-        )
-    )
+    private val _status = MutableStateFlow(NetworkStatusState())
     val status: StateFlow<NetworkStatusState> = _status.asStateFlow()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -107,7 +101,11 @@ class NetworkManager(private val context: Context) {
     }
 
     fun applyWebViewProxy(hostPort: String): Result<String> {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+        val supported = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
+        }.getOrDefault(false)
+        _status.update { it.copy(proxySupported = supported) }
+        if (!supported) {
             return Result.failure(UnsupportedOperationException("WebView proxy override is not supported on this device."))
         }
         return try {

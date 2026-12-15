@@ -1,5 +1,8 @@
 package com.example.ui.browser
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.View
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -143,7 +147,8 @@ fun BrowserWorkspaceScreen(
     onOpenAi: (WebView?) -> Unit,
     onTranslateWithAi: (WebView?) -> Unit,
     onOpenDevTools: (WebView?) -> Unit,
-    onRequestDownload: (url: String, contentDisposition: String?, mimeType: String?, length: Long) -> Unit,
+    onRequestDownload: (url: String, contentDisposition: String?, mimeType: String?, length: Long, userAgent: String, refererUrl: String) -> Unit,
+    onDownloadError: (String) -> Unit = {},
     onExternalScheme: (String) -> Unit,
     onFileChooser: (ValueCallback<Array<Uri>>, Array<String>) -> Unit,
     onWebPermissionRequest: (PermissionRequest) -> Unit,
@@ -162,6 +167,7 @@ fun BrowserWorkspaceScreen(
     onRecordHistory: (BrowserTab, String, String) -> Unit,
     onEnterPip: () -> Unit,
     onOpenNetworkDiagnostics: () -> Unit,
+    onAddToPhoneHomeScreen: (title: String, url: String, favicon: Bitmap?) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -174,9 +180,11 @@ fun BrowserWorkspaceScreen(
         }
     }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showAddHomeDialog by remember { mutableStateOf(false) }
     var customFullscreenView by remember { mutableStateOf<Pair<View, WebChromeClient.CustomViewCallback>?>(null) }
     var isFullscreenLayout by remember { mutableStateOf(false) }
     var pendingCaptureBitmap by remember { mutableStateOf<Pair<Bitmap, String>?>(null) }
+    var longPressedMedia by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var readerFontSizeSp by remember { mutableStateOf(16) }
     var isSiteShieldEnabled by remember(tab.url, settings.adBlockEnabled) {
         val host = runCatching { Uri.parse(tab.url).host }.getOrNull()
@@ -588,7 +596,7 @@ fun BrowserWorkspaceScreen(
                                             onPageFinished = { url, title, back, forward ->
                                                 if (!isEditingUrl) omnibarText = url
                                                 val bmp = tabManager.getWebView(tab.id)?.let {
-                                                    R8WebViewFactory.captureViewportBitmap(it)
+                                                    R8WebViewFactory.captureTabThumbnailBitmap(it)
                                                 }
                                                 tabManager.updateTab(tab.id) {
                                                     it.copy(
@@ -621,8 +629,9 @@ fun BrowserWorkspaceScreen(
                                                     it.copy(networkError = errInfo, isLoading = false)
                                                 }
                                             },
-                                            onDownloadRequested = { url, _, disp, mime, len ->
-                                                onRequestDownload(url, disp, mime, len)
+                                            onDownloadRequested = { url, ua, disp, mime, len ->
+                                                val ref = tabManager.getWebView(tab.id)?.url ?: tab.url
+                                                onRequestDownload(url, disp, mime, len, ua, ref)
                                             },
                                             onExternalSchemeRequested = onExternalScheme,
                                             onFileChooserRequested = onFileChooser,
@@ -639,7 +648,13 @@ fun BrowserWorkspaceScreen(
                                                     }
                                                 }
                                             },
-                                            onOpenInNewTab = { newUrl -> onOpenNewTab(newUrl, tab.isIncognito) }
+                                            onOpenInNewTab = { newUrl -> onOpenNewTab(newUrl, tab.isIncognito) },
+                                            onMediaLongPressed = { mediaUrl, isVideo ->
+                                                longPressedMedia = mediaUrl to isVideo
+                                            },
+                                            onDownloadError = { errMsg ->
+                                                onDownloadError(errMsg)
+                                            }
                                         )
                                     ).also { created ->
                                         tabManager.registerWebView(tab.id, created)
@@ -811,6 +826,10 @@ fun BrowserWorkspaceScreen(
                         showToolsSheet = false
                         onShareUrl(tab.url)
                     },
+                    Triple("Add to Home", Icons.Default.AddToHomeScreen) {
+                        showToolsSheet = false
+                        showAddHomeDialog = true
+                    },
                     Triple("Translate AI", Icons.Default.Translate) {
                         showToolsSheet = false
                         onTranslateWithAi(activeWebView)
@@ -860,7 +879,9 @@ fun BrowserWorkspaceScreen(
                             FilledTonalButton(
                                 onClick = onClick,
                                 contentPadding = PaddingValues(vertical = 10.dp, horizontal = 6.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("tool_${label.lowercase().replace(" ", "_").replace("-", "_")}")
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
@@ -869,11 +890,69 @@ fun BrowserWorkspaceScreen(
                                 }
                             }
                         }
+                        repeat(3 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showAddHomeDialog) {
+        val currentUrl = activeWebView?.url?.takeIf { it.isNotBlank() } ?: tab.url
+        val defaultLabel = tab.title.ifBlank {
+            runCatching { Uri.parse(currentUrl).host }.getOrNull().orEmpty()
+        }.ifBlank { "Website" }
+        var shortcutTitle by remember(currentUrl, defaultLabel) { mutableStateOf(defaultLabel) }
+
+        AlertDialog(
+            onDismissRequest = { showAddHomeDialog = false },
+            title = { Text("Add to Home screen") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Add a shortcut icon for this website to your phone's Home screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = shortcutTitle,
+                        onValueChange = { shortcutTitle = it },
+                        label = { Text("Shortcut name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_home_shortcut_title_input")
+                    )
+                    Text(
+                        text = currentUrl,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onAddToPhoneHomeScreen(shortcutTitle.trim(), currentUrl, activeWebView?.favicon)
+                        showAddHomeDialog = false
+                    },
+                    enabled = shortcutTitle.isNotBlank(),
+                    modifier = Modifier.testTag("confirm_add_home_shortcut_button")
+                ) {
+                    Text("Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddHomeDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     pendingCaptureBitmap?.let { (bmp, name) ->
@@ -892,6 +971,76 @@ fun BrowserWorkspaceScreen(
                     onCaptureBitmap(bmp, name, DownloadDestination.PRIVATE_R8)
                     pendingCaptureBitmap = null
                 }) { Text("R8 Private") }
+            }
+        )
+    }
+
+    longPressedMedia?.let { (mediaUrl, isVideo) ->
+        val mediaLabel = if (isVideo) "Video" else "Photo"
+        AlertDialog(
+            onDismissRequest = { longPressedMedia = null },
+            title = { Text("Save or Open $mediaLabel") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = mediaUrl.take(180),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            longPressedMedia = null
+                            if (!mediaUrl.startsWith("blob:", ignoreCase = true) && !mediaUrl.startsWith("data:", ignoreCase = true)) {
+                                onOpenNewTab(mediaUrl, tab.isIncognito)
+                            }
+                        },
+                        enabled = !mediaUrl.startsWith("blob:", ignoreCase = true) && !mediaUrl.startsWith("data:", ignoreCase = true),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Open $mediaLabel in New Tab")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Media URL", mediaUrl))
+                            longPressedMedia = null
+                            onDownloadError("Media link copied")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Copy Link")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        longPressedMedia = null
+                        val defaultMime = if (isVideo) "video/mp4" else "image/jpeg"
+                        if (mediaUrl.startsWith("blob:", ignoreCase = true)) {
+                            val wv = activeWebView
+                            if (wv != null) {
+                                R8WebViewFactory.triggerBlobDownload(wv, mediaUrl, defaultMime)
+                            } else {
+                                onDownloadError("Active page unavailable for blob download")
+                            }
+                        } else {
+                            val ua = activeWebView?.settings?.userAgentString.orEmpty()
+                            val ref = activeWebView?.url ?: tab.url
+                            onRequestDownload(mediaUrl, null, defaultMime, -1L, ua, ref)
+                        }
+                    },
+                    modifier = Modifier.testTag("long_press_download_media_button")
+                ) {
+                    Text("Download $mediaLabel")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { longPressedMedia = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }

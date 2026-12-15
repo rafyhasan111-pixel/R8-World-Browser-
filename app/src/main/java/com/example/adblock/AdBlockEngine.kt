@@ -242,11 +242,12 @@ class AdBlockEngine(
             return BlockCategory.NONE
         }
 
+        val lowerUrl = requestUrl.lowercase()
         val category = when {
             matchesDomainSet(host, customAdDomains) || matchesDomainSet(host, builtInAdDomains) -> BlockCategory.AD
             matchesDomainSet(host, customTrackerDomains) || matchesDomainSet(host, builtInTrackerDomains) -> BlockCategory.TRACKER
-            adPathHints.any { requestUrl.contains(it, ignoreCase = true) } -> BlockCategory.AD
-            trackerPathHints.any { requestUrl.contains(it, ignoreCase = true) } -> BlockCategory.TRACKER
+            adPathHints.any { lowerUrl.contains(it) } -> BlockCategory.AD
+            trackerPathHints.any { lowerUrl.contains(it) } -> BlockCategory.TRACKER
             else -> BlockCategory.NONE
         }
 
@@ -259,7 +260,14 @@ class AdBlockEngine(
     private fun recordBlock(url: String, host: String, pageHost: String, category: BlockCategory) {
         _stats.update { current ->
             val event = BlockedEvent(url = url, host = host, pageHost = pageHost, category = category)
-            val updatedEvents = (listOf(event) + current.recentEvents).take(40)
+            val prev = current.recentEvents
+            val updatedEvents = ArrayList<BlockedEvent>(minOf(prev.size + 1, 40)).apply {
+                add(event)
+                val limit = minOf(prev.size, 39)
+                for (i in 0 until limit) {
+                    add(prev[i])
+                }
+            }
             current.copy(
                 blockedAdsCount = if (category == BlockCategory.AD) current.blockedAdsCount + 1 else current.blockedAdsCount,
                 blockedTrackersCount = if (category == BlockCategory.TRACKER) current.blockedTrackersCount + 1 else current.blockedTrackersCount,

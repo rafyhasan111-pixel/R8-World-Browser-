@@ -6,11 +6,16 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
+import android.util.Base64
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
@@ -31,6 +36,11 @@ import com.example.browser.tabs.NetworkErrorInfo
 import com.example.browser.tabs.SslWarningInfo
 import com.example.core.BrowserSettingsState
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 data class WebViewCallbacks(
     val onPageStarted: (url: String) -> Unit,
@@ -47,15 +57,216 @@ data class WebViewCallbacks(
     val onWebPermissionRequest: (request: PermissionRequest) -> Unit,
     val onGeolocationRequest: (origin: String, callback: GeolocationPermissions.Callback) -> Unit,
     val onBlockedResource: (category: BlockCategory) -> Unit,
-    val onOpenInNewTab: (url: String) -> Unit
+    val onOpenInNewTab: (url: String) -> Unit,
+    val onMediaLongPressed: (url: String, isVideo: Boolean) -> Unit = { _, _ -> },
+    val onDownloadError: (String) -> Unit = {}
 )
+
+private class R8BlobDownloadBridge(
+    private val context: Context,
+    private val onReadyForDownload: (stagedUri: String, userAgent: String, contentDisposition: String, mimeType: String, contentLength: Long) -> Unit,
+    private val onError: (String) -> Unit
+) {
+    private data class BlobSession(
+        val file: File,
+        val output: FileOutputStream,
+        val userAgent: String,
+        val contentDisposition: String,
+        val fallbackMime: String,
+        var totalWritten: Long = 0L
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val sessions = ConcurrentHashMap<String, BlobSession>()
+
+    private fun isSafeToken(token: String): Boolean =
+        token.matches(Regex("^[a-zA-Z0-9_-]{8,64}$"))
+
+    fun captureBlobUrl(
+        webView: WebView,
+        blobUrl: String,
+        userAgent: String,
+        contentDisposition: String,
+        mimeType: String
+    ) {
+        val token = UUID.randomUUID().toString().replace("-", "")
+        val blobDir = File(context.cacheDir, "r8_blobs").apply { mkdirs() }
+        val targetFile = File(blobDir, "$token.tmp")
+        try {
+            val out = FileOutputStream(targetFile)
+            sessions[token] = BlobSession(
+                file = targetFile,
+                output = out,
+                userAgent = userAgent,
+                contentDisposition = contentDisposition,
+                fallbackMime = mimeType
+            )
+        } catch (e: Exception) {
+            mainHandler.post { onError("Failed to prepare blob download: ${e.localizedMessage}") }
+            return
+        }
+
+        val quotedUrl = JSONObject.quote(blobUrl)
+        val quotedToken = JSONObject.quote(token)
+        val js = """
+            (function() {
+                var blobUrl = $quotedUrl;
+                var token = $quotedToken;
+                function processBlob(blob) {
+                    if (!blob) {
+                        R8BlobBridge.onBlobError(token, 'Blob media is no longer available on this page.');
+                        return;
+                    }
+                    var chunkSize = 262144;
+                    var offset = 0;
+                    var mime = blob.type || '';
+                    function readNext() {
+                        if (offset >= blob.size) {
+                            R8BlobBridge.onBlobComplete(token, mime);
+                            return;
+                        }
+                        var slice = blob.slice(offset, offset + chunkSize);
+                        var reader = new FileReader();
+                        reader.onloadend = function() {
+                            var res = reader.result || '';
+                            var comma = res.indexOf(',');
+                            if (comma >= 0) {
+                                R8BlobBridge.onBlobChunk(token, res.substring(comma + 1));
+                            }
+                            offset += chunkSize;
+                            readNext();
+                        };
+                        reader.onerror = function() {
+                            R8BlobBridge.onBlobError(token, 'Failed reading media blob chunk.');
+                        };
+                        reader.readAsDataURL(slice);
+                    }
+                    readNext();
+                }
+                var cached = window.__r8BlobCache && window.__r8BlobCache[blobUrl];
+                if (cached) {
+                    processBlob(cached);
+                } else {
+                    fetch(blobUrl).then(function(r) { return r.blob(); }).then(processBlob).catch(function(err) {
+                        R8BlobBridge.onBlobError(token, (err && err.message) ? err.message : 'Unable to fetch blob media.');
+                    });
+                }
+            })();
+        """.trimIndent()
+
+        mainHandler.post {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
+    @JavascriptInterface
+    fun onBlobChunk(token: String, base64Chunk: String) {
+        if (!isSafeToken(token)) return
+        val session = sessions[token] ?: return
+        try {
+            val bytes = Base64.decode(base64Chunk, Base64.DEFAULT)
+            if (session.totalWritten + bytes.size > 500L * 1024L * 1024L) {
+                throw IllegalStateException("Blob exceeds maximum supported size")
+            }
+            session.output.write(bytes)
+            session.totalWritten += bytes.size
+        } catch (e: Exception) {
+            onBlobError(token, e.localizedMessage ?: "Failed writing media chunk")
+        }
+    }
+
+    @JavascriptInterface
+    fun onBlobComplete(token: String, detectedMime: String) {
+        if (!isSafeToken(token)) return
+        val session = sessions.remove(token) ?: return
+        runCatching {
+            session.output.flush()
+            session.output.close()
+        }
+        val effectiveMime = detectedMime.takeIf { it.contains("/") } ?: session.fallbackMime
+        val uriString = Uri.fromFile(session.file).toString()
+        val length = session.file.length()
+        mainHandler.post {
+            onReadyForDownload(
+                uriString,
+                session.userAgent,
+                session.contentDisposition,
+                effectiveMime,
+                length
+            )
+        }
+    }
+
+    @JavascriptInterface
+    fun onBlobError(token: String, errorMsg: String) {
+        if (!isSafeToken(token)) return
+        val session = sessions.remove(token) ?: return
+        runCatching { session.output.close() }
+        runCatching { session.file.delete() }
+        mainHandler.post {
+            onError(errorMsg.ifBlank { "Unable to extract blob photo/video." })
+        }
+    }
+}
 
 object R8WebViewFactory {
 
     private const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-    @SuppressLint("SetJavaScriptEnabled")
+    private data class AppliedWebConfig(
+        val isIncognito: Boolean,
+        val isDesktopMode: Boolean,
+        val zoomPercent: Int,
+        val javaScriptEnabled: Boolean,
+        val dataSaverEnabled: Boolean,
+        val fontSizePercent: Int,
+        val customUserAgent: String,
+        val safeBrowsingEnabled: Boolean,
+        val blockThirdPartyCookies: Boolean
+    )
+
+    private val blobBridges = WeakHashMap<WebView, R8BlobDownloadBridge>()
+    private val appliedConfigs = WeakHashMap<WebView, AppliedWebConfig>()
+    @Volatile
+    private var cachedDefaultUserAgent: String? = null
+
+    fun triggerBlobDownload(webView: WebView, blobUrl: String, fallbackMime: String) {
+        val bridge = blobBridges[webView] ?: return
+        bridge.captureBlobUrl(
+            webView = webView,
+            blobUrl = blobUrl,
+            userAgent = webView.settings.userAgentString.orEmpty(),
+            contentDisposition = "",
+            mimeType = fallbackMime
+        )
+    }
+
+    private val BLOB_HOOK_JS = """
+        (function() {
+            if (window.__r8BlobPatched || !window.URL || !window.URL.createObjectURL) return;
+            window.__r8BlobPatched = true;
+            window.__r8BlobCache = {};
+            window.__r8BlobOrder = [];
+            var origCreate = window.URL.createObjectURL.bind(window.URL);
+            window.URL.createObjectURL = function(obj) {
+                var url = origCreate(obj);
+                try {
+                    if (obj instanceof Blob && obj.size <= 35 * 1024 * 1024) {
+                        window.__r8BlobCache[url] = obj;
+                        window.__r8BlobOrder.push(url);
+                        if (window.__r8BlobOrder.length > 4) {
+                            var oldest = window.__r8BlobOrder.shift();
+                            delete window.__r8BlobCache[oldest];
+                        }
+                    }
+                } catch(e) {}
+                return url;
+            };
+        })();
+    """.trimIndent()
+
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     fun createConfiguredWebView(
         context: Context,
         tab: BrowserTab,
@@ -70,9 +281,90 @@ object R8WebViewFactory {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            isVerticalScrollBarEnabled = true
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isScrollbarFadingEnabled = true
         }
 
+        val blobBridge = R8BlobDownloadBridge(
+            context = context.applicationContext,
+            onReadyForDownload = { stagedUri, ua, disp, mime, len ->
+                callbacks.onDownloadRequested(stagedUri, ua, disp, mime, len)
+            },
+            onError = { err ->
+                callbacks.onDownloadError(err)
+            }
+        )
+        webView.addJavascriptInterface(blobBridge, "R8BlobBridge")
+        blobBridges[webView] = blobBridge
+
         applySettings(webView, tab, settings)
+
+        var lastTouchX = 0f
+        var lastTouchY = 0f
+        webView.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
+                lastTouchX = event.x
+                lastTouchY = event.y
+            }
+            false
+        }
+
+        webView.setOnLongClickListener { view ->
+            val hit = (view as? WebView)?.hitTestResult
+            val hitType = hit?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+            val hitExtra = hit?.extra.orEmpty()
+            if ((hitType == WebView.HitTestResult.IMAGE_TYPE ||
+                    hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
+                hitExtra.isNotBlank()
+            ) {
+                callbacks.onMediaLongPressed(hitExtra, false)
+                return@setOnLongClickListener true
+            }
+
+            // Detect <video> or overlaid <img> elements under the touch point via JS
+            val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
+            val cssX = (lastTouchX / density)
+            val cssY = (lastTouchY / density)
+            val probeJs = """
+                (function() {
+                    var els = document.elementsFromPoint($cssX, $cssY) || [];
+                    for (var i = 0; i < els.length; i++) {
+                        var el = els[i];
+                        if (!el || !el.tagName) continue;
+                        var tag = el.tagName.toUpperCase();
+                        if (tag === 'VIDEO') {
+                            var src = el.currentSrc || el.src || '';
+                            if (!src) {
+                                var s = el.querySelector('source[src]');
+                                if (s) src = s.src || '';
+                            }
+                            if (src) return JSON.stringify({ url: src, video: true });
+                        }
+                        if (tag === 'IMG') {
+                            var isrc = el.currentSrc || el.src || '';
+                            if (isrc) return JSON.stringify({ url: isrc, video: false });
+                        }
+                    }
+                    return '';
+                })();
+            """.trimIndent()
+            webView.evaluateJavascript(probeJs) { raw ->
+                runCatching {
+                    val jsonText = org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
+                    if (jsonText.startsWith("{")) {
+                        val obj = JSONObject(jsonText)
+                        val mediaUrl = obj.optString("url")
+                        val isVideo = obj.optBoolean("video", false)
+                        if (mediaUrl.isNotBlank()) {
+                            callbacks.onMediaLongPressed(mediaUrl, isVideo)
+                        }
+                    }
+                }
+            }
+            false
+        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -108,10 +400,16 @@ object R8WebViewFactory {
                 if (!url.isNullOrBlank()) {
                     callbacks.onPageStarted(url)
                 }
+                if (settings.javaScriptEnabled) {
+                    view.evaluateJavascript(BLOB_HOOK_JS, null)
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                if (settings.javaScriptEnabled) {
+                    view.evaluateJavascript(BLOB_HOOK_JS, null)
+                }
                 callbacks.onPageFinished(
                     url.orEmpty(),
                     view.title.orEmpty().ifBlank { url.orEmpty() },
@@ -215,13 +513,24 @@ object R8WebViewFactory {
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             if (!url.isNullOrBlank()) {
-                callbacks.onDownloadRequested(
-                    url,
-                    userAgent.orEmpty(),
-                    contentDisposition.orEmpty(),
-                    mimeType.orEmpty(),
-                    contentLength
-                )
+                val effectiveUa = userAgent.orEmpty().ifBlank { webView.settings.userAgentString.orEmpty() }
+                if (url.startsWith("blob:", ignoreCase = true)) {
+                    blobBridge.captureBlobUrl(
+                        webView = webView,
+                        blobUrl = url,
+                        userAgent = effectiveUa,
+                        contentDisposition = contentDisposition.orEmpty(),
+                        mimeType = mimeType.orEmpty()
+                    )
+                } else {
+                    callbacks.onDownloadRequested(
+                        url,
+                        effectiveUa,
+                        contentDisposition.orEmpty(),
+                        mimeType.orEmpty(),
+                        contentLength
+                    )
+                }
             }
         }
 
@@ -230,10 +539,27 @@ object R8WebViewFactory {
 
     @SuppressLint("SetJavaScriptEnabled")
     fun applySettings(webView: WebView, tab: BrowserTab, settings: BrowserSettingsState) {
+        val nextConfig = AppliedWebConfig(
+            isIncognito = tab.isIncognito,
+            isDesktopMode = tab.isDesktopMode,
+            zoomPercent = tab.zoomPercent,
+            javaScriptEnabled = settings.javaScriptEnabled,
+            dataSaverEnabled = settings.dataSaverEnabled,
+            fontSizePercent = settings.fontSizePercent,
+            customUserAgent = settings.customUserAgent,
+            safeBrowsingEnabled = settings.safeBrowsingEnabled,
+            blockThirdPartyCookies = settings.blockThirdPartyCookies
+        )
+        if (appliedConfigs[webView] == nextConfig) {
+            return
+        }
+        appliedConfigs[webView] = nextConfig
+
         val ws = webView.settings
         ws.javaScriptEnabled = settings.javaScriptEnabled
         ws.domStorageEnabled = !tab.isIncognito
         ws.databaseEnabled = !tab.isIncognito
+        ws.cacheMode = WebSettings.LOAD_DEFAULT
         ws.builtInZoomControls = true
         ws.displayZoomControls = false
         ws.setSupportZoom(true)
@@ -255,8 +581,10 @@ object R8WebViewFactory {
         ws.loadsImagesAutomatically = !settings.dataSaverEnabled
         ws.textZoom = (settings.fontSizePercent * tab.zoomPercent) / 100
 
-        // User-Agent: desktop vs mobile vs custom
-        val defaultUa = WebSettings.getDefaultUserAgent(webView.context)
+        // User-Agent: desktop vs mobile vs custom (cached default UA avoids repeated WebView IPC)
+        val defaultUa = cachedDefaultUserAgent ?: WebSettings.getDefaultUserAgent(webView.context).also {
+            cachedDefaultUserAgent = it
+        }
         ws.userAgentString = when {
             settings.customUserAgent.isNotBlank() -> settings.customUserAgent
             tab.isDesktopMode -> DESKTOP_USER_AGENT
@@ -273,6 +601,22 @@ object R8WebViewFactory {
             webView,
             !tab.isIncognito && !settings.blockThirdPartyCookies
         )
+    }
+
+    fun captureTabThumbnailBitmap(webView: WebView): Bitmap? {
+        if (webView.width <= 0 || webView.height <= 0) return null
+        return try {
+            val scale = 0.35f
+            val targetW = (webView.width * scale).toInt().coerceAtLeast(120)
+            val targetH = (webView.height * scale).toInt().coerceAtLeast(160)
+            val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565)
+            val canvas = Canvas(bitmap)
+            canvas.scale(targetW.toFloat() / webView.width, targetH.toFloat() / webView.height)
+            webView.draw(canvas)
+            bitmap
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun captureViewportBitmap(webView: WebView): Bitmap? {

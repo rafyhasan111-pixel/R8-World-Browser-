@@ -25,7 +25,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Card
@@ -53,7 +52,6 @@ import com.example.network.NetworkStatusState
 import com.example.sync.CloudBackupRecord
 import com.example.ui.theme.R8Cyan
 import com.example.ui.theme.R8Success
-import com.example.ui.theme.R8TelegramBlue
 import com.example.ui.theme.ThemePreference
 import com.google.firebase.auth.FirebaseUser
 
@@ -61,7 +59,6 @@ enum class SettingsSection(val title: String) {
     MAIN("Settings & Hubs"),
     APPEARANCE("Appearance & Display"),
     SEARCH_ENGINE("Search Engine"),
-    TELEGRAM("Telegram Channel"),
     ADBLOCK("Ad Blocker Dashboard"),
     PRIVACY_SECURITY("Privacy & Security Center"),
     DOWNLOADS("Downloads & Media"),
@@ -89,10 +86,6 @@ fun SettingsScreen(
     onSetCustomUa: (String) -> Unit,
     onSetHomepageOptions: (Boolean?, Boolean?, String?) -> Unit,
     onSelectEngine: (String, String?) -> Unit,
-    onSaveTelegram: (String, String) -> Unit,
-    onOpenInWebView: (String) -> Unit,
-    onOpenTelegramExternal: (String) -> Unit,
-    onGenerateQr: (String) -> Unit,
     onToggleAdBlockGlobal: (Boolean) -> Unit,
     onAddAdRule: (String, AdBlockRuleType) -> Unit,
     onToggleAdRule: (AdBlockRuleEntity) -> Unit,
@@ -189,16 +182,6 @@ fun SettingsScreen(
                     )
                 }
                 item {
-                    SettingsMenuCard(
-                        icon = Icons.Default.Send,
-                        accent = R8TelegramBlue,
-                        title = "Telegram Channel",
-                        subtitle = "${settings.telegramChannelTitle} (${settings.telegramChannelUrl})",
-                        onClick = { onSelectSection(SettingsSection.TELEGRAM) },
-                        testTag = "settings_telegram_card"
-                    )
-                }
-                item {
                     val blockedTotal = adBlockStats.blockedAdsCount + adBlockStats.blockedTrackersCount
                     SettingsMenuCard(
                         icon = Icons.Default.Shield,
@@ -279,13 +262,6 @@ fun SettingsScreen(
                         SettingsSection.SEARCH_ENGINE -> SearchEngineSubScreen(
                             settings = settings,
                             onSelectEngine = onSelectEngine
-                        )
-                        SettingsSection.TELEGRAM -> TelegramSubScreen(
-                            settings = settings,
-                            onSaveTelegram = onSaveTelegram,
-                            onOpenInWebView = onOpenInWebView,
-                            onOpenExternalApp = onOpenTelegramExternal,
-                            onGenerateQr = onGenerateQr
                         )
                         SettingsSection.ADBLOCK -> AdBlockDashboardSubScreen(
                             settings = settings,

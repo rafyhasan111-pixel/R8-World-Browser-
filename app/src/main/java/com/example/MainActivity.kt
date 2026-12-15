@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -63,6 +64,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.AiActionType
@@ -221,9 +225,10 @@ private fun R8WorldAppRoot(
         viewModel.attemptSilentSignIn(context)
     }
 
-    // Handle external HTTP/HTTPS deep links
+    // Handle external HTTP/HTTPS deep links & home screen shortcuts
     LaunchedEffect(externalUrlSignal) {
         if (!externalUrlSignal.isNullOrBlank()) {
+            showIntroVideo = false
             viewModel.resolveAndLoadInput(externalUrlSignal, openInNewTab = true, incognito = false)
             isBrowserWorkspaceOpen = true
             onConsumeExternalUrlSignal()
@@ -426,15 +431,16 @@ private fun R8WorldAppRoot(
                     val targetUrl = activeTab.url.ifBlank { wv?.url.orEmpty() }
                     viewModel.inspectCurrentPage(targetUrl, wv, includeLiveDom = false)
                 },
-                onRequestDownload = { url, disp, mime, len ->
+                onRequestDownload = { url, disp, mime, len, ua, ref ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                         settings.notificationsEnabled &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                     ) {
                         notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
-                    viewModel.requestDownloadWithPrompt(url, disp, mime, len)
+                    viewModel.requestDownloadWithPrompt(url, disp, mime, len, ua, ref)
                 },
+                onDownloadError = { msg -> viewModel.showStatus(msg) },
                 onExternalScheme = { extUrl -> externalSchemePrompt = extUrl },
                 onFileChooser = { callback, acceptTypes ->
                     pendingFileChooserCallback?.onReceiveValue(null)
@@ -503,6 +509,15 @@ private fun R8WorldAppRoot(
                     isBrowserWorkspaceOpen = false
                     currentNav = MainDestination.SETTINGS
                     settingsSection = SettingsSection.NETWORK_VPN
+                },
+                onAddToPhoneHomeScreen = { title, url, favicon ->
+                    pinWebsiteToPhoneHomeScreen(
+                        context = context,
+                        rawTitle = title,
+                        rawUrl = url,
+                        favicon = favicon,
+                        onStatus = { viewModel.showStatus(it) }
+                    )
                 },
                 modifier = Modifier.padding(innerPadding)
             )
@@ -659,15 +674,6 @@ private fun R8WorldAppRoot(
                                 onSelectEngine = { id, tmpl ->
                                     scope.launch { viewModel.prefs.setSearchEngine(id, tmpl) }
                                 },
-                                onSaveTelegram = { title, url -> viewModel.updateTelegramChannel(title, url) },
-                                onOpenInWebView = { url -> navigateToInput(url) },
-                                onOpenTelegramExternal = { url ->
-                                    if (!SecurityUtils.openTelegramChannelExternally(context, url)) {
-                                        viewModel.showStatus("Telegram app not found; opening in browser")
-                                        navigateToInput(url)
-                                    }
-                                },
-                                onGenerateQr = { url -> qrGeneratorTarget = settings.telegramChannelTitle to url },
                                 onToggleAdBlockGlobal = { e -> scope.launch { viewModel.prefs.setAdBlockEnabled(e) } },
                                 onAddAdRule = { pat, type -> scope.launch { viewModel.adBlockEngine.addRule(pat, type) } },
                                 onToggleAdRule = { rule -> scope.launch { viewModel.adBlockEngine.toggleRule(rule) } },
@@ -901,5 +907,68 @@ private fun NavIconWithBadge(
         }
     } else {
         Icon(icon, contentDescription = stringResource(dest.labelRes))
+    }
+}
+
+private fun pinWebsiteToPhoneHomeScreen(
+    context: android.content.Context,
+    rawTitle: String,
+    rawUrl: String,
+    favicon: Bitmap?,
+    onStatus: (String) -> Unit
+) {
+    val trimmedUrl = rawUrl.trim()
+    if (trimmedUrl.isBlank()) {
+        onStatus("No active website link to pin.")
+        return
+    }
+    val normalizedUrl = if (trimmedUrl.startsWith("http://", ignoreCase = true) ||
+        trimmedUrl.startsWith("https://", ignoreCase = true)
+    ) {
+        trimmedUrl
+    } else {
+        "https://$trimmedUrl"
+    }
+
+    if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+        onStatus("This launcher does not support pinned Home screen shortcuts.")
+        return
+    }
+
+    val label = rawTitle.trim().ifBlank {
+        runCatching { Uri.parse(normalizedUrl).host }.getOrNull().orEmpty()
+    }.ifBlank { "Website" }
+
+    val iconCompat = if (favicon != null && !favicon.isRecycled && favicon.width > 0 && favicon.height > 0) {
+        val scaled = runCatching {
+            if (favicon.width == 192 && favicon.height == 192) favicon
+            else Bitmap.createScaledBitmap(favicon, 192, 192, true)
+        }.getOrElse { favicon }
+        IconCompat.createWithBitmap(scaled)
+    } else {
+        IconCompat.createWithResource(context, R.mipmap.ic_launcher)
+    }
+
+    val launchIntent = Intent(context, MainActivity::class.java).apply {
+        action = Intent.ACTION_VIEW
+        data = Uri.parse(normalizedUrl)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    }
+
+    val shortcutInfo = ShortcutInfoCompat.Builder(context, "r8_site_${(label + normalizedUrl).hashCode()}")
+        .setShortLabel(label.take(25))
+        .setLongLabel(label.take(48))
+        .setIcon(iconCompat)
+        .setIntent(launchIntent)
+        .build()
+
+    val requested = runCatching {
+        ShortcutManagerCompat.requestPinShortcut(context, shortcutInfo, null)
+    }.getOrDefault(false)
+
+    if (requested) {
+        onStatus("Added \"$label\" shortcut to Home screen.")
+    } else {
+        onStatus("Unable to add Home screen shortcut.")
     }
 }

@@ -20,9 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -550,51 +547,57 @@ fun HomeScreen(
                             }
                         }
 
-                        val gridHeight = (((shortcuts.size + 3) / 4).coerceAtLeast(1) * 92).dp
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(4),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(gridHeight),
-                            userScrollEnabled = false,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        val shortcutRows = remember(shortcuts) { shortcuts.chunked(4) }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(shortcuts, key = { it.id }) { shortcut ->
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable { onNavigate(shortcut.url, false) }
-                                        .padding(6.dp)
-                                        .testTag("shortcut_item_${shortcut.id}")
+                            shortcutRows.forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(Color(shortcut.accentColorHex).copy(alpha = 0.2f))
-                                            .border(
-                                                1.dp,
-                                                Color(shortcut.accentColorHex).copy(alpha = 0.6f),
-                                                RoundedCornerShape(14.dp)
-                                            ),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = shortcut.badgeText,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = Color(shortcut.accentColorHex)
-                                        )
+                                    rowItems.forEach { shortcut ->
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable { onNavigate(shortcut.url, false) }
+                                                .padding(6.dp)
+                                                .testTag("shortcut_item_${shortcut.id}")
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(Color(shortcut.accentColorHex).copy(alpha = 0.2f))
+                                                    .border(
+                                                        1.dp,
+                                                        Color(shortcut.accentColorHex).copy(alpha = 0.6f),
+                                                        RoundedCornerShape(14.dp)
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = shortcut.badgeText,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = Color(shortcut.accentColorHex)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = shortcut.title,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Text(
-                                        text = shortcut.title,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
+                                    repeat(4 - rowItems.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
@@ -605,10 +608,11 @@ fun HomeScreen(
             // Favorite Bookmarks Strip
             if (bookmarks.isNotEmpty()) {
                 item {
+                    val pinnedBookmarks = remember(bookmarks) { bookmarks.take(8) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Pinned Bookmarks", style = MaterialTheme.typography.titleMedium)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(bookmarks.take(8), key = { it.id }) { bm ->
+                            items(pinnedBookmarks, key = { it.id }) { bm ->
                                 AssistChip(
                                     onClick = { onNavigate(bm.url, false) },
                                     label = { Text(bm.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -625,10 +629,11 @@ fun HomeScreen(
             // Recently Visited Websites
             if (recentHistory.isNotEmpty()) {
                 item {
+                    val topHistory = remember(recentHistory) { recentHistory.take(8) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Recently Visited", style = MaterialTheme.typography.titleMedium)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(recentHistory.take(8), key = { it.id }) { entry ->
+                            items(topHistory, key = { it.id }) { entry ->
                                 Card(
                                     onClick = { onNavigate(entry.url, false) },
                                     shape = RoundedCornerShape(16.dp),
