@@ -2,6 +2,8 @@ package com.example
 
 import com.example.browser.engine.SearchEngineCatalog
 import com.example.core.SecurityUtils
+import com.example.developer.DeveloperToolkitService
+import com.example.developer.R8_SOURCE_GUARD_MESSAGE
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -37,5 +39,36 @@ class R8WorldCoreTests {
         assertTrue(SecurityUtils.verifyPin("2580", salt, hash))
         assertFalse(SecurityUtils.verifyPin("0000", salt, hash))
         assertFalse(SecurityUtils.verifyPin("2580", "", hash))
+    }
+
+    @Test
+    fun `r8 source guard detects r8 anywhere in url`() {
+        assertTrue(DeveloperToolkitService.isProtectedR8Url("https://r8world.com"))
+        assertTrue(DeveloperToolkitService.isProtectedR8Url("https://example.com/R8/app"))
+        assertTrue(DeveloperToolkitService.isProtectedR8Url("https://site.org/?ref=r8"))
+        assertFalse(DeveloperToolkitService.isProtectedR8Url("https://example.com/index.html"))
+        assertTrue(R8_SOURCE_GUARD_MESSAGE.contains("I FUCK YOU Bro"))
+    }
+
+    @Test
+    fun `unified html bundles linked css and js inside html tags`() {
+        val raw = """
+            <html><head>
+            <link rel="stylesheet" href="/css/app.css">
+            </head><body><h1>Hello</h1>
+            <script src="/js/main.js"></script>
+            </body></html>
+        """.trimIndent()
+        val unified = DeveloperToolkitService.buildUnifiedHtml(raw, "https://example.com/page") { assetUrl ->
+            when (assetUrl) {
+                "https://example.com/css/app.css" -> "body { color: #00e5ff; }"
+                "https://example.com/js/main.js" -> "console.log('ready');"
+                else -> null
+            }
+        }
+        assertTrue(unified.contains("<style data-r8-inlined=\"https://example.com/css/app.css\">"))
+        assertTrue(unified.contains("body { color: #00e5ff; }"))
+        assertTrue(unified.contains("<script data-r8-inlined=\"https://example.com/js/main.js\">"))
+        assertTrue(unified.contains("console.log('ready');"))
     }
 }

@@ -88,6 +88,40 @@ class DownloadStorageManager(private val context: Context) {
         }
     }
 
+    fun saveTextToDestination(
+        content: String,
+        rawFileName: String,
+        mimeType: String,
+        destination: DownloadDestination
+    ): Result<Pair<String, String>> {
+        return try {
+            val fileName = sanitizeFileName(rawFileName, mimeType)
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            if (destination == DownloadDestination.PRIVATE_R8) {
+                val target = createUniquePrivateFile(fileName)
+                FileOutputStream(target).use { out -> out.write(bytes) }
+                Result.success(target.absolutePath to "")
+            } else {
+                val uri = createPublicMediaStoreUri(fileName, mimeType)
+                if (uri != null) {
+                    val written = runCatching {
+                        openPublicOutputStream(uri)?.use { out -> out.write(bytes) }
+                            ?: throw IllegalStateException("Unable to open public output stream")
+                        finalizePublicMediaStoreUri(uri)
+                    }
+                    if (written.isSuccess) {
+                        return Result.success("" to uri.toString())
+                    }
+                }
+                val fallback = createUniquePrivateFile(fileName)
+                FileOutputStream(fallback).use { out -> out.write(bytes) }
+                Result.success(fallback.absolutePath to "")
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun createPublicMediaStoreUri(fileName: String, mimeType: String): Uri? {
         val resolver = context.contentResolver
         val isImage = mimeType.startsWith("image/", ignoreCase = true)

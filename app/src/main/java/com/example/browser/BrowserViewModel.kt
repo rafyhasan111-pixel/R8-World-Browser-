@@ -37,6 +37,8 @@ import com.example.database.ReadingListEntity
 import com.example.database.ShortcutEntity
 import com.example.database.SitePreferenceEntity
 import com.example.developer.DeveloperInspectionResult
+import com.example.developer.DeveloperToolkitService
+import com.example.developer.R8_SOURCE_GUARD_MESSAGE
 import com.example.di.AppContainer
 import com.example.downloads.PendingDownloadPrompt
 import com.example.network.DohQueryResult
@@ -784,13 +786,72 @@ class BrowserViewModel(
                 it.copy(
                     isLoading = false,
                     inspectionResult = result,
+                    liveDomStatsJson = if (result.isR8Protected) R8_SOURCE_GUARD_MESSAGE else it.liveDomStatsJson,
                     error = result.error
                 )
             }
-            if (includeLiveDom && webView != null && url.startsWith("http")) {
+            if (includeLiveDom && !result.isR8Protected && webView != null && url.startsWith("http")) {
                 R8WebViewFactory.extractReadablePageSnapshot(webView) { _, _, domStatsJson ->
                     _devToolsState.update { it.copy(liveDomStatsJson = domStatsJson) }
                 }
+            }
+        }
+    }
+
+    fun saveHtmlSourceToDownloads(
+        htmlContent: String,
+        pageUrl: String,
+        onResult: (String) -> Unit
+    ) {
+        if (DeveloperToolkitService.isProtectedR8Url(pageUrl)) {
+            onResult(R8_SOURCE_GUARD_MESSAGE)
+            showStatus(R8_SOURCE_GUARD_MESSAGE)
+            return
+        }
+        if (htmlContent.isBlank()) {
+            val msg = "No HTML code available to download."
+            onResult(msg)
+            showStatus(msg)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val rawHost = runCatching { Uri.parse(pageUrl).host }.getOrNull().orEmpty()
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "webpage" }
+            val fileName = "${rawHost}_source_${System.currentTimeMillis() / 1000}.html"
+            val result = downloadManager.storageManager.saveTextToDestination(
+                content = htmlContent,
+                rawFileName = fileName,
+                mimeType = "text/html",
+                destination = DownloadDestination.PUBLIC_GALLERY
+            )
+            result.onSuccess { (localPath, mediaUri) ->
+                val savedDest = if (mediaUri.isNotBlank()) DownloadDestination.PUBLIC_GALLERY else DownloadDestination.PRIVATE_R8
+                val sizeBytes = htmlContent.toByteArray(Charsets.UTF_8).size.toLong()
+                container.database.downloadDao().insert(
+                    DownloadRecordEntity(
+                        fileName = fileName,
+                        sourceUrl = pageUrl,
+                        mimeType = "text/html",
+                        destination = savedDest.name,
+                        localPath = localPath,
+                        mediaStoreUri = mediaUri,
+                        totalBytes = sizeBytes,
+                        downloadedBytes = sizeBytes,
+                        status = com.example.database.DownloadStatus.COMPLETED.name
+                    )
+                )
+                val msg = if (mediaUri.isNotBlank()) {
+                    "Downloaded $fileName to Downloads/R8 World"
+                } else {
+                    "Downloaded $fileName to R8 World Downloads"
+                }
+                withContext(Dispatchers.Main) { onResult(msg) }
+                showStatus(msg)
+            }.onFailure { err ->
+                val msg = "Download failed: ${err.localizedMessage ?: "Unknown error"}"
+                withContext(Dispatchers.Main) { onResult(msg) }
+                showStatus(msg)
             }
         }
     }

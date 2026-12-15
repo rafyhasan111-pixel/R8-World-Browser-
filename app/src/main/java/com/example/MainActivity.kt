@@ -423,7 +423,8 @@ private fun R8WorldAppRoot(
                 onOpenDevTools = { wv ->
                     activeWebViewRef = wv
                     showDevToolsSheet = true
-                    viewModel.inspectCurrentPage(activeTab.url, wv, includeLiveDom = false)
+                    val targetUrl = activeTab.url.ifBlank { wv?.url.orEmpty() }
+                    viewModel.inspectCurrentPage(targetUrl, wv, includeLiveDom = false)
                 },
                 onRequestDownload = { url, disp, mime, len ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -871,13 +872,17 @@ private fun R8WorldAppRoot(
 
     // R8 Developer Toolkit Sheet
     if (showDevToolsSheet) {
+        val devUrl = activeTab?.url?.ifBlank { activeWebViewRef?.url.orEmpty() } ?: activeWebViewRef?.url.orEmpty()
         DeveloperToolkitSheet(
-            currentUrl = activeTab?.url.orEmpty(),
+            currentUrl = devUrl,
             devState = devToolsState,
             onInspect = { includeDom ->
-                viewModel.inspectCurrentPage(activeTab?.url.orEmpty(), activeWebViewRef, includeDom)
+                viewModel.inspectCurrentPage(devUrl, activeWebViewRef, includeDom)
             },
             onTestDoh = { host -> viewModel.testDohLookup(host) },
+            onDownloadHtml = { html, url, onResult ->
+                viewModel.saveHtmlSourceToDownloads(html, url, onResult)
+            },
             onDismiss = { showDevToolsSheet = false }
         )
     }
