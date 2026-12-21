@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.speech.tts.TextToSpeech
+import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -78,6 +79,7 @@ data class AiUiState(
     val isVisible: Boolean = false,
     val hasUserConsentForCurrentSend: Boolean = false,
     val pendingAction: AiActionType? = null,
+    val pendingInput: String = "",
     val selectedText: String = "",
     val targetLanguage: String = "Bengali",
     val responseState: AiResponseState = AiResponseState.Idle,
@@ -723,12 +725,18 @@ class BrowserViewModel(
         val url = activeTab?.url ?: ""
 
         if (!_aiState.value.hasUserConsentForCurrentSend) {
-            _aiState.update { it.copy(pendingAction = action) }
+            _aiState.update { it.copy(pendingAction = action, pendingInput = customInput) }
             return
         }
 
-        if (webView != null && url.startsWith("http")) {
-            R8WebViewFactory.extractReadablePageSnapshot(webView) { extractedTitle, bodyText, _ ->
+        val canExtractDom = webView != null &&
+            url.startsWith("http") &&
+            activeTab?.sslWarning == null &&
+            activeTab?.networkError == null &&
+            settings.value.javaScriptEnabled
+
+        if (canExtractDom) {
+            R8WebViewFactory.extractReadablePageSnapshot(webView!!) { extractedTitle, bodyText, _ ->
                 executeAiStream(
                     action = action,
                     title = extractedTitle.ifBlank { title },
@@ -757,7 +765,14 @@ class BrowserViewModel(
     ) {
         aiJob?.cancel()
         aiJob = viewModelScope.launch {
-            _aiState.update { it.copy(responseState = AiResponseState.Loading, pendingAction = null) }
+            val priorHistory = _aiState.value.chatMessages
+            _aiState.update {
+                it.copy(
+                    responseState = AiResponseState.Loading,
+                    pendingAction = null,
+                    pendingInput = ""
+                )
+            }
             if (action == AiActionType.ASK && customInput.isNotBlank()) {
                 _aiState.update {
                     it.copy(chatMessages = it.chatMessages + AiChatMessage(isUser = true, text = customInput))
@@ -772,7 +787,7 @@ class BrowserViewModel(
                     pageText = pageText,
                     customInput = customInput,
                     targetLanguage = _aiState.value.targetLanguage,
-                    chatHistory = _aiState.value.chatMessages
+                    chatHistory = priorHistory
                 ).collect { accumulated ->
                     latest = accumulated
                     _aiState.update { it.copy(responseState = AiResponseState.Streaming(accumulated)) }
@@ -789,6 +804,7 @@ class BrowserViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                Log.e("BrowserViewModel", "R8 AI request failed", e)
                 _aiState.update {
                     it.copy(responseState = AiResponseState.Error(e.localizedMessage ?: "R8 AI request failed."))
                 }

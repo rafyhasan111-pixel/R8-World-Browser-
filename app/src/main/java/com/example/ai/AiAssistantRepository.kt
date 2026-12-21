@@ -133,7 +133,7 @@ class AiAssistantRepository {
         val clippedContext = pageText.take(12_000)
         val prompt = buildPrompt(action, pageTitle, pageUrl, clippedContext, customInput, targetLanguage)
 
-        val historyContents: List<Content> = chatHistory.takeLast(8).map { msg ->
+        val historyContents: List<Content> = sanitizeChatHistory(chatHistory.takeLast(8)).map { msg ->
             content(role = if (msg.isUser) "user" else "model") {
                 text(msg.text)
             }
@@ -158,6 +158,24 @@ class AiAssistantRepository {
 
         if (fullReply.isBlank()) {
             throw IllegalStateException("R8 AI returned an empty response.")
+        }
+    }
+
+    internal companion object {
+        fun sanitizeChatHistory(messages: List<AiChatMessage>): List<AiChatMessage> {
+            val cleaned = mutableListOf<AiChatMessage>()
+            for (msg in messages) {
+                if (msg.text.isBlank()) continue
+                if (cleaned.isEmpty()) {
+                    if (msg.isUser) cleaned.add(msg)
+                } else if (cleaned.last().isUser != msg.isUser) {
+                    cleaned.add(msg)
+                }
+            }
+            while (cleaned.isNotEmpty() && cleaned.last().isUser) {
+                cleaned.removeAt(cleaned.lastIndex)
+            }
+            return cleaned
         }
     }
 

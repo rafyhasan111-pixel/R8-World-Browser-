@@ -212,7 +212,7 @@ private class R8BlobDownloadBridge(
 object R8WebViewFactory {
 
     private const val DESKTOP_USER_AGENT =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private data class AppliedWebConfig(
         val isIncognito: Boolean,
@@ -228,8 +228,45 @@ object R8WebViewFactory {
 
     private val blobBridges = WeakHashMap<WebView, R8BlobDownloadBridge>()
     private val appliedConfigs = WeakHashMap<WebView, AppliedWebConfig>()
+    private val desktopModeByWebView = WeakHashMap<WebView, Boolean>()
+    private val currentPageHosts = ConcurrentHashMap<Int, String>()
     @Volatile
     private var cachedDefaultUserAgent: String? = null
+
+    private val DESKTOP_VIEWPORT_JS = """
+        (function() {
+            try {
+                var head = document.head || document.getElementsByTagName('head')[0];
+                if (!head) return;
+                var vp = document.querySelector('meta[name="viewport"]');
+                if (!vp) {
+                    vp = document.createElement('meta');
+                    vp.name = 'viewport';
+                    head.appendChild(vp);
+                }
+                vp.setAttribute('content', 'width=1280, initial-scale=0.35, minimum-scale=0.1, maximum-scale=5.0, user-scalable=yes');
+                if (document.documentElement) {
+                    document.documentElement.style.webkitTextSizeAdjust = 'none';
+                    document.documentElement.style.textSizeAdjust = 'none';
+                }
+                if (document.body) {
+                    document.body.style.webkitTextSizeAdjust = 'none';
+                    document.body.style.textSizeAdjust = 'none';
+                }
+                if (!window.__r8DesktopSpoofed) {
+                    window.__r8DesktopSpoofed = true;
+                    try { Object.defineProperty(navigator, 'platform', { get: function() { return 'Win32'; } }); } catch(e) {}
+                    try { Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; } }); } catch(e) {}
+                }
+            } catch(e) {}
+        })();
+    """.trimIndent()
+
+    fun applyDesktopViewportIfEnabled(webView: WebView) {
+        if (desktopModeByWebView[webView] == true && webView.settings.javaScriptEnabled) {
+            webView.evaluateJavascript(DESKTOP_VIEWPORT_JS, null)
+        }
+    }
 
     fun triggerBlobDownload(webView: WebView, blobUrl: String, fallbackMime: String) {
         val bridge = blobBridges[webView] ?: return
@@ -385,7 +422,8 @@ object R8WebViewFactory {
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val reqUrl = request.url?.toString() ?: return super.shouldInterceptRequest(view, request)
-                val pageHost = runCatching { Uri.parse(tab.url).host }.getOrNull()
+                val pageHost = currentPageHosts[System.identityHashCode(view)]
+                    ?: runCatching { Uri.parse(tab.url).host }.getOrNull()
                     ?: runCatching { Uri.parse(request.requestHeaders["Referer"]).host }.getOrNull()
                 val blocked = adBlockEngine.shouldBlockRequest(reqUrl, pageHost, settings.adBlockEnabled)
                 if (blocked != BlockCategory.NONE) {
@@ -398,10 +436,14 @@ object R8WebViewFactory {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 if (!url.isNullOrBlank()) {
+                    runCatching { Uri.parse(url).host }.getOrNull()?.let { host ->
+                        currentPageHosts[System.identityHashCode(view)] = host
+                    }
                     callbacks.onPageStarted(url)
                 }
                 if (settings.javaScriptEnabled) {
                     view.evaluateJavascript(BLOB_HOOK_JS, null)
+                    applyDesktopViewportIfEnabled(view)
                 }
             }
 
@@ -409,6 +451,7 @@ object R8WebViewFactory {
                 super.onPageFinished(view, url)
                 if (settings.javaScriptEnabled) {
                     view.evaluateJavascript(BLOB_HOOK_JS, null)
+                    applyDesktopViewportIfEnabled(view)
                 }
                 callbacks.onPageFinished(
                     url.orEmpty(),
@@ -421,15 +464,30 @@ object R8WebViewFactory {
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                 // SECURITY INVARIANT: Never call handler.proceed() or bypass SSL certificate validation
                 handler.cancel()
-                val cert = error.certificate
-                callbacks.onSslError(
-                    SslWarningInfo(
-                        failingUrl = error.url.orEmpty(),
-                        primaryError = error.primaryError,
-                        issuedTo = cert?.issuedTo?.dName ?: "Unknown subject",
-                        issuedBy = cert?.issuedBy?.dName ?: "Unknown issuer"
+                val failingUrl = error.url.orEmpty()
+                val failingHost = runCatching { Uri.parse(failingUrl).host?.lowercase() }.getOrNull()
+                val activeHost = (currentPageHosts[System.identityHashCode(view)]
+                    ?: runCatching { Uri.parse(view.url).host }.getOrNull()
+                    ?: runCatching { Uri.parse(tab.url).host }.getOrNull())?.lowercase()
+
+                // Only block the entire page if the main site's own certificate failed (ignore broken 3rd-party subresources)
+                val isMainSiteError = failingHost.isNullOrBlank() ||
+                    activeHost.isNullOrBlank() ||
+                    failingHost == activeHost ||
+                    failingHost.endsWith(".$activeHost") ||
+                    activeHost.endsWith(".$failingHost")
+
+                if (isMainSiteError) {
+                    val cert = error.certificate
+                    callbacks.onSslError(
+                        SslWarningInfo(
+                            failingUrl = failingUrl,
+                            primaryError = error.primaryError,
+                            issuedTo = cert?.issuedTo?.dName ?: "Unknown subject",
+                            issuedBy = cert?.issuedBy?.dName ?: "Unknown issuer"
+                        )
                     )
-                )
+                }
             }
 
             override fun onReceivedError(
@@ -553,7 +611,9 @@ object R8WebViewFactory {
         if (appliedConfigs[webView] == nextConfig) {
             return
         }
+        val previousConfig = appliedConfigs[webView]
         appliedConfigs[webView] = nextConfig
+        desktopModeByWebView[webView] = tab.isDesktopMode
 
         val ws = webView.settings
         ws.javaScriptEnabled = settings.javaScriptEnabled
@@ -565,6 +625,7 @@ object R8WebViewFactory {
         ws.setSupportZoom(true)
         ws.loadWithOverviewMode = true
         ws.useWideViewPort = true
+        ws.layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
         ws.mediaPlaybackRequiresUserGesture = true
         ws.setSupportMultipleWindows(true)
         ws.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -577,11 +638,15 @@ object R8WebViewFactory {
         @Suppress("DEPRECATION")
         ws.allowUniversalAccessFromFileURLs = false
 
-        // Data saver & font zoom
+        // Data saver & font zoom (Via Browser style: avoid mobile font inflation in Desktop Mode)
         ws.loadsImagesAutomatically = !settings.dataSaverEnabled
-        ws.textZoom = (settings.fontSizePercent * tab.zoomPercent) / 100
+        ws.textZoom = if (tab.isDesktopMode) {
+            tab.zoomPercent
+        } else {
+            (settings.fontSizePercent * tab.zoomPercent) / 100
+        }
 
-        // User-Agent: desktop vs mobile vs custom (cached default UA avoids repeated WebView IPC)
+        // User-Agent: desktop (Windows Chrome) vs mobile vs custom (cached default UA avoids repeated WebView IPC)
         val defaultUa = cachedDefaultUserAgent ?: WebSettings.getDefaultUserAgent(webView.context).also {
             cachedDefaultUserAgent = it
         }
@@ -589,6 +654,10 @@ object R8WebViewFactory {
             settings.customUserAgent.isNotBlank() -> settings.customUserAgent
             tab.isDesktopMode -> DESKTOP_USER_AGENT
             else -> defaultUa
+        }
+
+        if (previousConfig != null && previousConfig.isDesktopMode != tab.isDesktopMode) {
+            webView.setInitialScale(0)
         }
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {

@@ -3,8 +3,11 @@ package com.example.ui.browser
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
+import android.provider.Settings
 import android.view.View
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
@@ -487,9 +490,24 @@ fun BrowserWorkspaceScreen(
 
                 tab.sslWarning != null -> {
                     val ssl = tab.sslWarning
+                    val reasonText = when (ssl.primaryError) {
+                        SslError.SSL_DATE_INVALID ->
+                            "The certificate date is invalid (Error 4). This usually happens if your phone's date & time is incorrect or the website's SSL certificate needs renewal."
+                        SslError.SSL_EXPIRED ->
+                            "The website's SSL certificate has expired (Error 1). Check your phone's date & time or try again later."
+                        SslError.SSL_NOTYETVALID ->
+                            "The website's SSL certificate is not valid yet (Error 0). Please check your phone's date & time."
+                        SslError.SSL_IDMISMATCH ->
+                            "The certificate hostname does not match this website (Error 2)."
+                        SslError.SSL_UNTRUSTED ->
+                            "The certificate authority is not trusted by this device (Error 3)."
+                        else ->
+                            "Its SSL certificate failed validation (Error ${ssl.primaryError})."
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(24.dp),
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -508,7 +526,7 @@ fun BrowserWorkspaceScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "R8 World blocked ${ssl.failingUrl} because its SSL certificate failed validation (Error ${ssl.primaryError}). Certificate validation cannot be bypassed.",
+                            text = "R8 World blocked ${ssl.failingUrl} for your security. $reasonText",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(modifier = Modifier.height(12.dp))
@@ -519,8 +537,51 @@ fun BrowserWorkspaceScreen(
                             }
                         }
                         Spacer(modifier = Modifier.height(20.dp))
-                        Button(onClick = onGoHome) {
+                        Button(
+                            onClick = onGoHome,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text("Back to Safety (Home)")
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    tabManager.updateTab(tab.id) { it.copy(sslWarning = null, isLoading = true) }
+                                    activeWebView?.loadUrl(ssl.failingUrl.ifBlank { tab.url })
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Retry")
+                            }
+                            if (ssl.primaryError == SslError.SSL_DATE_INVALID ||
+                                ssl.primaryError == SslError.SSL_EXPIRED ||
+                                ssl.primaryError == SslError.SSL_NOTYETVALID
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_DATE_SETTINGS)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Date & Time")
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(
+                            onClick = { onExternalScheme(ssl.failingUrl.ifBlank { tab.url }) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Open in System Browser")
                         }
                     }
                 }
@@ -783,11 +844,16 @@ fun BrowserWorkspaceScreen(
                     Switch(
                         checked = tab.isDesktopMode,
                         onCheckedChange = { enabled ->
-                            tabManager.updateTab(tab.id) { it.copy(isDesktopMode = enabled) }
+                            val updatedTab = tab.copy(isDesktopMode = enabled, zoomPercent = 100)
+                            tabManager.updateTab(tab.id) { updatedTab }
                             activeWebView?.let { wv ->
-                                R8WebViewFactory.applySettings(wv, tab.copy(isDesktopMode = enabled), settings)
+                                R8WebViewFactory.applySettings(wv, updatedTab, settings)
+                                if (enabled) {
+                                    R8WebViewFactory.applyDesktopViewportIfEnabled(wv)
+                                }
                                 wv.reload()
                             }
+                            showToolsSheet = false
                         }
                     )
                 }

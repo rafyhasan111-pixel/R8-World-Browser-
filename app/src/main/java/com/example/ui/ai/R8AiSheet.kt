@@ -140,7 +140,10 @@ fun R8AiSheet(
                                 onClick = {
                                     onGrantConsent()
                                     aiState.pendingAction?.let { pending ->
-                                        onRunAction(pending, questionInput.ifBlank { customTextInput })
+                                        onRunAction(
+                                            pending,
+                                            aiState.pendingInput.ifBlank { questionInput.ifBlank { customTextInput } }
+                                        )
                                     }
                                 },
                                 modifier = Modifier.testTag("ai_consent_allow_button")

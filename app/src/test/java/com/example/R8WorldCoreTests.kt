@@ -71,4 +71,21 @@ class R8WorldCoreTests {
         assertTrue(unified.contains("<script data-r8-inlined=\"https://example.com/js/main.js\">"))
         assertTrue(unified.contains("console.log('ready');"))
     }
+
+    @Test
+    fun `ai chat history sanitization alternates user and model and drops trailing user turn`() {
+        val raw = listOf(
+            com.example.ai.AiChatMessage(isUser = false, text = "orphan model"),
+            com.example.ai.AiChatMessage(isUser = true, text = "first q"),
+            com.example.ai.AiChatMessage(isUser = true, text = "dup q"),
+            com.example.ai.AiChatMessage(isUser = false, text = "first a"),
+            com.example.ai.AiChatMessage(isUser = true, text = "trailing q")
+        )
+        val cleaned = com.example.ai.AiAssistantRepository.sanitizeChatHistory(raw)
+        assertEquals(2, cleaned.size)
+        assertTrue(cleaned[0].isUser)
+        assertEquals("first q", cleaned[0].text)
+        assertFalse(cleaned[1].isUser)
+        assertEquals("first a", cleaned[1].text)
+    }
 }
